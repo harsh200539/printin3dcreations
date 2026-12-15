@@ -109,7 +109,7 @@ export const DataProvider = ({ children, initialData = null, adminMode = false }
             let settingsData = data.siteSettings;
             if (!settingsData && (adminMode || process.env.NODE_ENV === 'development')) {
                 try {
-                    const settingsRes = await fetch(`${API_BASE}/settings/`, { signal: AbortSignal.timeout(6000) });
+                    const settingsRes = await (adminMode ? adminFetch : fetch)(`${API_BASE}/settings/`, { signal: AbortSignal.timeout(6000) });
                     if (settingsRes.ok) settingsData = await settingsRes.json();
                 } catch { /* Retain existing settings. */ }
             }
