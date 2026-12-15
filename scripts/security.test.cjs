@@ -56,3 +56,17 @@ test('Browser security policy blocks inline scripts, framing and published sourc
     assert.equal(headers['X-Frame-Options'],'DENY');
     const map=c.routes.find(r=>r.src&&new RegExp(r.src).test('/assets/index.js.map')&&r.status===404);assert.ok(map);
 });
+
+test('Request headers cannot change the gateway upstream and backend throttles are preserved', async () => {
+    const original = global.fetch; let target;
+    global.fetch = async url => { target = url; return { status: 429, ok: false, headers: new Headers({'retry-after': '30'}), json: async () => ({error: 'Throttled'}) }; };
+    try {
+        const r = res();
+        const request = req('login', 'POST', {body: {username: 'upstream-throttle-fixture', password: 'test-password'}});
+        request.headers.referer = 'https://www.printin3d.in/localhost';
+        await admin(request, r);
+        assert.equal(target, 'https://ayush1273.pythonanywhere.com/api/login/');
+        assert.equal(r.statusCode, 429);
+        assert.equal(r.headers['Retry-After'], '30');
+    } finally { global.fetch = original; }
+});

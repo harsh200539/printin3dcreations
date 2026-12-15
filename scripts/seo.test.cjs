@@ -98,3 +98,16 @@ test('Homepage rendering takes precedence over the static React index while asse
     assert.ok(!config.routes.slice(0, filesystem).some(r => r.src && r.dest && !r.has && new RegExp(r.src).test('/static/js/main.js')));
     assert.equal(config.routes.at(-1).dest, '/api/page?path=$1');
 });
+
+test('Public catalog filters inactive rows even if the backend returns them', async () => {
+    const original = global.fetch;
+    delete require.cache[require.resolve('../api/_catalog')];
+    global.fetch = async url => ({ok: true, json: async () => String(url).includes('/topics/') ?
+        [...topics, {id: 3, title: 'Hidden', is_active: false}] : String(url).includes('/products/') ?
+        [...products, {id: 12, product_id: '2-3', topic: 2, name: 'Hidden', is_active: false}, {id: 13, product_id: '3-1', topic: 3, name: 'Hidden category product'}] : {}});
+    try {
+        const result = await require('../api/_catalog')();
+        assert.deepEqual(result.topicsData.map(t => t.id), [2]);
+        assert.deepEqual(result.subProductsMap[2].map(p => p.id), ['2-1', '2-2']);
+    } finally { global.fetch = original; delete require.cache[require.resolve('../api/_catalog')]; }
+});

@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { API_BASE, normalizeCatalog } from '../data/catalog';
+import { adminFetch, adminSession } from '../adminApi';
 
 export const DEFAULT_SITE_SETTINGS = {
     id: 1,
@@ -76,7 +77,7 @@ export const DEFAULT_SITE_SETTINGS = {
 const DataContext = createContext();
 export const useData = () => useContext(DataContext);
 
-export const DataProvider = ({ children, initialData = null }) => {
+export const DataProvider = ({ children, initialData = null, adminMode = false }) => {
     const [catalog, setCatalog] = useState(initialData || { topicsData: [], subProductsMap: {} });
     const [siteSettings, setSiteSettings] = useState(initialData?.siteSettings || DEFAULT_SITE_SETTINGS);
     const [loading, setLoading] = useState(!initialData);
@@ -84,11 +85,17 @@ export const DataProvider = ({ children, initialData = null }) => {
     const refreshData = async () => {
         try {
             let data;
-            if (process.env.NODE_ENV === 'development' || window.location.pathname.startsWith('/admin')) {
-                const isAdmin = typeof window !== 'undefined' && window.location.pathname.startsWith('/admin');
-                const query = isAdmin ? '?all=true' : '';
+            if (adminMode) {
+                const session = await adminSession();
+                if (!session.authenticated) return;
                 const responses = await Promise.all(['topics', 'products'].map(endpoint =>
-                    fetch(`${API_BASE}/${endpoint}/${query}`, { signal: AbortSignal.timeout(15000) })));
+                    adminFetch(`${API_BASE}/${endpoint}/`, { signal: AbortSignal.timeout(15000) })));
+                if (responses.some(r => !r.ok)) throw new Error('Catalog API unavailable');
+                const [topics, products] = await Promise.all(responses.map(r => r.json()));
+                data = normalizeCatalog(topics, products);
+            } else if (process.env.NODE_ENV === 'development') {
+                const responses = await Promise.all(['topics', 'products'].map(endpoint =>
+                    fetch(`${API_BASE}/${endpoint}/`, { signal: AbortSignal.timeout(15000) })));
                 if (responses.some(r => !r.ok)) throw new Error('Catalog API unavailable');
                 const [topics, products] = await Promise.all(responses.map(r => r.json()));
                 data = normalizeCatalog(topics, products);
@@ -99,19 +106,14 @@ export const DataProvider = ({ children, initialData = null }) => {
                 if (!Array.isArray(data.topicsData) || !data.subProductsMap) throw new Error('Invalid catalog response');
             }
             setCatalog(data);
-
-            // Fetch dynamic site settings (marquee, hero media, theme)
-            try {
-                const settingsRes = await fetch(`${API_BASE}/settings/`, { signal: AbortSignal.timeout(6000) });
-                if (settingsRes.ok) {
-                    const settingsData = await settingsRes.json();
-                    if (settingsData && typeof settingsData === 'object' && !Array.isArray(settingsData)) {
-                        setSiteSettings(settingsData);
-                    }
-                }
-            } catch {
-                // Graceful fallback to default settings
+            let settingsData = data.siteSettings;
+            if (!settingsData && (adminMode || process.env.NODE_ENV === 'development')) {
+                try {
+                    const settingsRes = await fetch(`${API_BASE}/settings/`, { signal: AbortSignal.timeout(6000) });
+                    if (settingsRes.ok) settingsData = await settingsRes.json();
+                } catch { /* Retain existing settings. */ }
             }
+            if (settingsData && typeof settingsData === 'object' && !Array.isArray(settingsData)) setSiteSettings(settingsData);
 
             setIsBackendOnline(true);
         } catch (err) {
@@ -124,7 +126,7 @@ export const DataProvider = ({ children, initialData = null }) => {
     };
     useEffect(() => { refreshData(); }, []);
     return <DataContext.Provider value={{ ...catalog, siteSettings, updateSiteSettings: setSiteSettings, loading, isBackendOnline, refreshData }}>
-        {!loading && !isBackendOnline && <div role="alert" style={{ padding: '12px', textAlign: 'center' }}>
+        {!adminMode && !loading && !isBackendOnline && <div role="alert" style={{ padding: '12px', textAlign: 'center' }}>
             The product catalog could not be refreshed. Please confirm prices and availability on WhatsApp.
             <button onClick={refreshData}>Retry</button>
         </div>}

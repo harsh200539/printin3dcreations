@@ -16,7 +16,12 @@ module.exports = async function getCatalog() {
         if (settingsRes && settingsRes.ok) {
             try { siteSettings = await settingsRes.json(); } catch { /* ignore */ }
         }
-        cached = { ...normalizeCatalog(topics, products), siteSettings };
+        // Defend the public gateway against an older upstream exposing hidden rows.
+        if (!Array.isArray(topics) || !Array.isArray(products)) throw new Error('Invalid catalog response');
+        const activeTopics = topics.filter(t => t.is_active !== false);
+        const activeProducts = products.filter(p => p.is_active !== false);
+        if (!siteSettings || typeof siteSettings !== 'object' || Array.isArray(siteSettings)) siteSettings = null;
+        cached = { ...normalizeCatalog(activeTopics, activeProducts), siteSettings };
         expires = Date.now() + 60000;
         return cached;
     })();

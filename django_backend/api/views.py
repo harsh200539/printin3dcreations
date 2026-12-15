@@ -4,9 +4,13 @@ from rest_framework.response import Response
 from rest_framework.parsers import MultiPartParser, FormParser
 from django.contrib.auth import authenticate
 from django.core.files.storage import default_storage
-from django.core.files.base import ContentFile
-import os
 import uuid
+from django.contrib.auth import get_user_model
+from django.db import transaction
+from django_otp.plugins.otp_totp.models import TOTPDevice
+from rest_framework.parsers import JSONParser
+from .security import LoginIPThrottle, LoginAccountThrottle, WriteThrottle
+from .uploads import clean_image
 from rest_framework.permissions import BasePermission, SAFE_METHODS, AllowAny, IsAdminUser
 from rest_framework.authtoken.models import Token
 from django.conf import settings
@@ -15,13 +19,13 @@ try:
 except ImportError:
     cloudinary = None
 
-from .models import Topic, Product, SiteSetting
+from .models import Topic, Product, SiteSetting, AdminSession
 from .serializers import TopicSerializer, ProductSerializer, SiteSettingSerializer
 
 class PublicReadAdminWrite(BasePermission):
     def has_permission(self, request, view):
         return request.method in SAFE_METHODS or bool(
-            request.user and request.user.is_authenticated and request.user.is_staff
+            request.user and request.user.is_authenticated and request.user.is_active and request.user.is_staff
         )
 
 
@@ -29,18 +33,15 @@ from rest_framework.exceptions import ValidationError
 
 class TopicViewSet(viewsets.ModelViewSet):
     permission_classes = [PublicReadAdminWrite]
+    throttle_classes = [WriteThrottle]
+    throttle_scope = 'admin_write'
     serializer_class = TopicSerializer
 
     def get_queryset(self):
         user = self.request.user
         queryset = Topic.objects.all()
 
-        show_all = (
-            (user and user.is_authenticated and user.is_staff) or
-            self.request.query_params.get('all') in ['true', '1'] or
-            self.request.query_params.get('include_hidden') in ['true', '1'] or
-            self.request.query_params.get('include_inactive') in ['true', '1']
-        )
+        show_all = bool(user and user.is_authenticated and user.is_active and user.is_staff)
 
         if show_all:
             is_active_param = self.request.query_params.get('is_active')
@@ -55,6 +56,8 @@ class TopicViewSet(viewsets.ModelViewSet):
 
 class ProductViewSet(viewsets.ModelViewSet):
     permission_classes = [PublicReadAdminWrite]
+    throttle_classes = [WriteThrottle]
+    throttle_scope = 'admin_write'
     serializer_class = ProductSerializer
 
     def get_queryset(self):
@@ -67,12 +70,7 @@ class ProductViewSet(viewsets.ModelViewSet):
                 raise ValidationError({'topic': 'Use a numeric category ID.'})
             queryset = queryset.filter(topic_id=int(topic_id))
 
-        show_all = (
-            (user and user.is_authenticated and user.is_staff) or
-            self.request.query_params.get('all') in ['true', '1'] or
-            self.request.query_params.get('include_hidden') in ['true', '1'] or
-            self.request.query_params.get('include_inactive') in ['true', '1']
-        )
+        show_all = bool(user and user.is_authenticated and user.is_active and user.is_staff)
 
         if show_all:
             is_active_param = self.request.query_params.get('is_active')
@@ -89,6 +87,8 @@ class ProductViewSet(viewsets.ModelViewSet):
 
 class SiteSettingViewSet(viewsets.ModelViewSet):
     permission_classes = [PublicReadAdminWrite]
+    throttle_classes = [WriteThrottle]
+    throttle_scope = 'admin_write'
     queryset = SiteSetting.objects.all()
     serializer_class = SiteSettingSerializer
 
@@ -128,71 +128,63 @@ class SiteSettingViewSet(viewsets.ModelViewSet):
 class AdminLoginView(APIView):
     permission_classes = [AllowAny]
     authentication_classes = []
+    parser_classes = [JSONParser, FormParser]
+    throttle_classes = [LoginIPThrottle, LoginAccountThrottle]
     def post(self, request):
-        username = request.data.get('username')
-        password = request.data.get('password')
-        
+        username, password = request.data.get('username'), request.data.get('password')
+        if not isinstance(username, str) or not isinstance(password, str) or len(username) > 150 or len(password) > 1024:
+            return Response({'error': 'Invalid administrator credentials'}, status=401)
         user = authenticate(username=username, password=password)
-        if user is not None and user.is_staff:
-            return Response({
-                'success': True,
-                'token': Token.objects.get_or_create(user=user)[0].key,
-                'username': user.username
-            }, status=status.HTTP_200_OK)
-        else:
-            return Response({
-                'success': False,
-                'error': 'Invalid administrator credentials'
-            }, status=status.HTTP_401_UNAUTHORIZED)
+        if user is None or not user.is_active or not user.is_staff:
+            return Response({'error': 'Invalid administrator credentials'}, status=401)
+        with transaction.atomic():
+            user = get_user_model().objects.select_for_update().get(pk=user.pk)
+            devices = TOTPDevice.objects.filter(user=user, confirmed=True).select_for_update()
+            requires_mfa = settings.REQUIRE_ADMIN_MFA or devices.exists()
+            verified = False
+            if requires_mfa:
+                code = str(request.data.get('otp_code', ''))
+                if not code:
+                    return Response({'code': 'mfa_required', 'error': 'Authenticator verification required'}, status=401)
+                if len(code) != 6 or not code.isascii() or not code.isdigit():
+                    return Response({'error': 'Invalid verification code'}, status=401)
+                for device in devices:
+                    if device.verify_token(code):
+                        verified = True
+                        break
+                if not verified:
+                    return Response({'error': 'Invalid verification code'}, status=401)
+            # Rotate credentials after every successful login. Old tokens cannot be reused.
+            Token.objects.filter(user=user).delete()
+            token = Token.objects.create(user=user)
+            AdminSession.objects.create(token=token, mfa_verified=verified)
+        return Response({'success': True, 'token': token.key, 'username': user.username}, status=200)
 
 class AdminLogoutView(APIView):
     permission_classes = [IsAdminUser]
     def post(self, request):
-        if request.auth:
-            request.auth.delete()
-        return Response(status=status.HTTP_204_NO_CONTENT)
+        request.auth.delete()
+        return Response(status=204)
 
 class ImageUploadView(APIView):
+    permission_classes = [IsAdminUser]
     parser_classes = (MultiPartParser, FormParser)
+    throttle_classes = [WriteThrottle]
+    throttle_scope = 'upload'
 
     def post(self, request, *args, **kwargs):
-        file_obj = request.FILES.get('image')
-        if not file_obj:
-            return Response({'error': 'No file uploaded'}, status=status.HTTP_400_BAD_REQUEST)
-        
-        # If Cloudinary is configured, upload directly to Cloudinary
+        content, extension = clean_image(request.FILES.get('image'))
         if getattr(settings, 'CLOUDINARY_CLOUD_NAME', None):
+            if cloudinary is None:
+                return Response({'error': 'Image storage unavailable'}, status=503)
             try:
-                upload_result = cloudinary.uploader.upload(
-                    file_obj,
-                    folder="printin3d/images",
-                    resource_type="auto"
+                result = cloudinary.uploader.upload(
+                    content, folder='printin3d/images', resource_type='image'
                 )
-                return Response({
-                    'success': True,
-                    'url': upload_result.get('secure_url')
-                }, status=status.HTTP_201_CREATED)
-            except Exception as e:
-                return Response({
-                    'success': False,
-                    'error': f"Cloudinary upload failed: {str(e)}"
-                }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-
-        # Fallback to local storage if Cloudinary credentials are not configured yet
-        ext = os.path.splitext(file_obj.name)[1]
-        unique_filename = f"{uuid.uuid4().hex}{ext}"
-        file_path = os.path.join('images', unique_filename)
-        
-        saved_path = default_storage.save(file_path, ContentFile(file_obj.read()))
-        
-        request_url = request.build_absolute_uri('/')
-        if request_url.endswith('/'):
-            request_url = request_url[:-1]
-        
-        public_url = f"{request_url}/media/{saved_path}"
-        
-        return Response({
-            'success': True,
-            'url': public_url
-        }, status=status.HTTP_201_CREATED)
-
+                if not result.get('secure_url'):
+                    raise ValueError('Missing secure URL')
+                return Response({'success': True, 'url': result['secure_url']}, status=201)
+            except Exception:
+                return Response({'error': 'Image storage temporarily unavailable'}, status=502)
+        saved_path = default_storage.save('images/' + uuid.uuid4().hex + extension, content)
+        return Response({'success': True, 'url': request.build_absolute_uri(settings.MEDIA_URL + saved_path)}, status=201)

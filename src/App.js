@@ -16,6 +16,7 @@ import ContactPage from './components/ContactPage';
 import Footer from './components/Footer';
 import ScrollToTop from './components/ScrollToTop';
 import { CartProvider } from './context/CartContext';
+import { DataProvider } from './context/DataContext';
 import './index.css';
 
 import { useLocation } from 'react-router-dom';
@@ -71,7 +72,7 @@ export function AppContent({ isCheckoutOpen, setIsCheckoutOpen }) {
                 <Route path="/696969" element={<AdminEntry unlock={setAdminEntryAllowed} />} />
                 <Route element={<Outlet />}>
                     <Route path="/admin/login" element={<AdminLogin />} />
-                    <Route path="/admin" element={<AdminLayout />}>
+                    <Route path="/admin" element={<DataProvider adminMode><AdminLayout /></DataProvider>}>
                         <Route index element={<AdminDashboard />} />
                         <Route path="categories" element={<AdminTopics />} />
                         <Route path="products" element={<AdminProducts />} />
