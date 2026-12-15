@@ -15,9 +15,11 @@ module.exports = async function page(req, res) {
     if (typeof req.query?.q === 'string') query.set('q', req.query.q.slice(0, 200));
     const location = pathname + (query.size ? '?' + query : '');
     let catalog;
+    let catalogUnavailable = false;
     try { catalog = await getCatalog(); }
     catch (error) {
-        if (pathname === '/' || pathname.startsWith('/product/')) {
+        catalogUnavailable = true;
+        if (pathname === '/' || pathname === '/search' || pathname.startsWith('/product/')) {
             res.setHeader('Retry-After', '60');
             res.setHeader('Cache-Control', 'no-store');
             res.statusCode = 503;
@@ -40,11 +42,11 @@ module.exports = async function page(req, res) {
         markup: '', head: '<title>Print-IN 3D</title><meta name="robots" content="noindex, nofollow" data-rh="true">'
     } : renderPage(location, catalog);
     const bootstrap = `<script id="catalog-data" type="application/json">${safeJson(catalog)}</script>`;
-    const html = template.replace(/<meta name="page-head"[^>]*>/, rendered.head)
-        .replace('<div id="root"></div>', `<div id="root">${rendered.markup}</div>${bootstrap}`);
+    const html = template.replace(/<meta name="page-head"[^>]*>/, () => rendered.head)
+        .replace('<div id="root"></div>', () => `<div id="root">${rendered.markup}</div>${bootstrap}`);
     res.statusCode = meta.status;
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.setHeader('Cache-Control', meta.noindex ? 'no-store' : 'public, max-age=0, s-maxage=60, stale-while-revalidate=120');
+    res.setHeader('Cache-Control', meta.noindex || catalogUnavailable ? 'no-store' : 'public, max-age=0, s-maxage=60, stale-while-revalidate=120');
     if (meta.noindex || process.env.VERCEL_ENV === 'preview') res.setHeader('X-Robots-Tag', 'noindex');
     return res.end(html);
 };

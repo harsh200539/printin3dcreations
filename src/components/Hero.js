@@ -75,8 +75,10 @@ const Hero = () => {
                             key={`${imgUrl}-${idx}`}
                             src={imgUrl}
                             alt={`${siteSettings?.hero_title || "3D Printing Background"} - Slide ${idx + 1}`}
-                            className={`hero-image-bg ${idx === currentImageIndex ? 'active' : ''}`}
+                            className={`hero-image-bg ${idx === currentImageIndex % images.length ? 'active' : ''}`}
                             loading={idx === 0 ? "eager" : "lazy"}
+                            fetchPriority={idx === 0 ? "high" : "low"}
+                            decoding={idx === 0 ? "auto" : "async"}
                         />
                     ))}
                     {carouselEnabled && images.length > 1 && (
@@ -85,11 +87,11 @@ const Hero = () => {
                                 <button
                                     key={dotIdx}
                                     type="button"
-                                    className={`hero-carousel-dot ${dotIdx === currentImageIndex ? 'active' : ''}`}
+                                    className={`hero-carousel-dot ${dotIdx === currentImageIndex % images.length ? 'active' : ''}`}
                                     onClick={() => setCurrentImageIndex(dotIdx)}
                                     aria-label={`Go to slide ${dotIdx + 1}`}
                                     role="tab"
-                                    aria-selected={dotIdx === currentImageIndex}
+                                    aria-selected={dotIdx === currentImageIndex % images.length}
                                 />
                             ))}
                         </div>
@@ -98,7 +100,7 @@ const Hero = () => {
             ) : (
                 <video
                     ref={videoRef}
-                    src={videos[currentVideoIndex]}
+                    src={videos[currentVideoIndex % videos.length]}
                     preload="metadata"
                     className="hero-video"
                     autoPlay

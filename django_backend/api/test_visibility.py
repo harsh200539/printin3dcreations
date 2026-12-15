@@ -1,14 +1,17 @@
 from django.test import override_settings
+from django.core.cache import cache
 from django.contrib.auth import get_user_model
 from rest_framework.test import APITestCase
 from rest_framework.authtoken.models import Token
-from .models import Topic, Product
+from .models import Topic, Product, AdminSession
 
-@override_settings(REQUIRE_ADMIN_MFA=False, SECURE_SSL_REDIRECT=False, ALLOWED_HOSTS=['testserver'])
+@override_settings(REQUIRE_ADMIN_MFA=False, SECURE_SSL_REDIRECT=False, ALLOWED_HOSTS=['testserver'], CACHES={'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}})
 class VisibilityAndBlockingTests(APITestCase):
     def setUp(self):
+        cache.clear()
         self.staff = get_user_model().objects.create_user('admin-staff', password='admin-password', is_staff=True)
         self.token = Token.objects.create(user=self.staff)
+        AdminSession.objects.create(token=self.token, mfa_verified=False)
 
         # Create 2 categories: Category 1 (active), Category 2 (hidden)
         self.topic1 = Topic.objects.create(title='Keychains', icon='Key', desc='Keychains desc', is_active=True)
@@ -83,7 +86,8 @@ class VisibilityAndBlockingTests(APITestCase):
         self.assertFalse(self.prod1_active.is_active)
 
     def test_all_flag_returns_paused_items_without_deleting_and_allows_reactivation(self):
-        # ?all=true returns all topics and products so admin studio never loses them
+        # Only authenticated staff may include paused rows.
+        self.client.credentials(HTTP_AUTHORIZATION='Token ' + self.token.key)
         res_topics = self.client.get('/api/topics/?all=true')
         self.assertEqual(res_topics.status_code, 200)
         topic_ids = [t['id'] for t in res_topics.data]
@@ -110,3 +114,15 @@ class VisibilityAndBlockingTests(APITestCase):
         prod_ids_after = [p['product_id'] for p in res_public_after.data]
         self.assertIn('1-2', prod_ids_after)
 
+
+    def test_public_flags_never_expose_hidden_records(self):
+        for flag in ('all', 'include_hidden', 'include_inactive'):
+            query = {flag: 'true'}
+            topics = self.client.get('/api/topics/', query)
+            products = self.client.get('/api/products/', query)
+            self.assertEqual(topics.status_code, 200)
+            self.assertEqual(products.status_code, 200)
+            self.assertNotIn(self.topic2.id, [t['id'] for t in topics.data])
+            self.assertEqual([p['product_id'] for p in products.data], ['1-1'])
+            self.assertEqual(self.client.get(f'/api/products/{self.prod1_hidden.id}/', query).status_code, 404)
+            self.assertEqual(self.client.get(f'/api/topics/{self.topic2.id}/', query).status_code, 404)

@@ -1,14 +1,17 @@
 from django.test import override_settings
+from django.core.cache import cache
 from django.contrib.auth import get_user_model
 from rest_framework.test import APITestCase
 from rest_framework.authtoken.models import Token
-from .models import Topic, Product
+from .models import Topic, Product, AdminSession
 
-@override_settings(REQUIRE_ADMIN_MFA=False, SECURE_SSL_REDIRECT=False, ALLOWED_HOSTS=['testserver'])
+@override_settings(REQUIRE_ADMIN_MFA=False, SECURE_SSL_REDIRECT=False, ALLOWED_HOSTS=['testserver'], CACHES={'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}})
 class ProductSetOptionsTests(APITestCase):
     def setUp(self):
+        cache.clear()
         self.staff = get_user_model().objects.create_user('admin-staff', password='admin-password', is_staff=True)
         self.token = Token.objects.create(user=self.staff)
+        AdminSession.objects.create(token=self.token, mfa_verified=False)
         self.topic = Topic.objects.create(title='Keychains', icon='Key', desc='Keychains desc', is_active=True)
 
     def test_create_product_with_set_options(self):
